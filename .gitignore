@@ -1,0 +1,15 @@
+.DS_Store
+._.DS_Store
+snakemake/annotation/
+snakemake/prepare_annotation/.snakemake/
+snakemake/prepare_annotation/logs/
+snakemake/prepare_annotation/results/
+snakemake/prepare_annotation/nohup.out
+snakemake/prepare_annotation/dag.png
+snakemake/process_data/.snakemake/
+snakemake/process_data/logs/
+snakemake/process_data/results/
+snakemake/process_data/nohup.out
+snakemake/process_data/dag.png
+snakemake/process_data/samples/*
+!snakemake/process_data/samples/example.fastq.gz

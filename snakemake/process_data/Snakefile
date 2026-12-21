@@ -1,0 +1,463 @@
+configfile: "config.yaml"
+
+localrules: finish
+
+################################################################################
+### Finish rule
+################################################################################
+
+rule finish:
+    input:
+        oligos_counts = expand(os.path.join(config["output_dir"], "{sample}", "oligos_counts.txt"), sample=config["sample"]),
+        pdf = expand(os.path.join(config["output_dir"], "{sample}/read_length/read_length_histogram.pdf"), sample=config["sample"]),
+        counts = expand(os.path.join(config["output_dir"], "{sample}/counts/counts.tsv"), sample=config["sample"]),
+        bai = expand(os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.a_site_profile.sorted.bam.bai"), sample=config["sample"]),
+        overrepresented_sequences_counts = expand(os.path.join(config["output_dir"], "{sample}/overepressented_sequences_other.txt"), sample=config["sample"]),
+        start_periodicity = expand(os.path.join(config["output_dir"], "{sample}/periodicity/periodicity_start.pdf"), sample=config["sample"]),
+        stop_periodicity = expand(os.path.join(config["output_dir"], "{sample}/periodicity/periodicity_stop.pdf"), sample=config["sample"]),
+        dict_periodicity = expand(os.path.join(config["output_dir"], "{sample}/periodicity/Periodicity_Analysis_Start_Ribo_Seq.txt"), sample=config["sample"]),
+        codon_profiles = expand(os.path.join(config["output_dir"], "{sample}/codon_profiles/site_profiles_codon_utr_cds.tsv"), sample=config["sample"])
+
+################################################################################
+### Count oligos
+################################################################################
+rule count_oligos:
+    input:
+        reads = os.path.join(config["input_dir"], "{sample}" + config["input_reads_pattern"]),
+        oligos = config["oligos"],
+        script = "scripts/count_oligos.py"
+    output:
+        oligos_counts = os.path.join(config["output_dir"], "{sample}", "oligos_counts.txt")
+    log:
+        os.path.join(config["local_log"], "count_oligos_{sample}.log")
+    singularity:
+        "docker://zavolab/python_htseq_biopython:3.6.5_0.10.0_1.71"
+    shell:
+        "(python {input.script} \
+        --fastq <(zcat {input.reads}) \
+        --oligos {input.oligos} \
+        --out {output.oligos_counts}) &> {log}"
+
+#################################################################################
+### Trim first bases (For Smarter-Kit ONLY)
+#################################################################################
+
+rule trim_first_bases:
+    input:
+        reads = os.path.join(config["input_dir"], "{sample}" + config["input_reads_pattern"])
+    output:
+        reads = os.path.join(config["output_dir"], "{sample}/trimmed_first_bases.fastq.gz"),
+    params:
+        cut = lambda wildcards: config[wildcards.sample]['trim_bases_5_prime'],
+        minimum_length = "20"
+    log:
+        os.path.join(config["local_log"], "trim_first_bases_{sample}.log")
+    singularity:
+        "docker://zavolab/cutadapt:1.16"
+    shell:
+        "(cutadapt \
+        --cut {params.cut} \
+        --minimum-length {params.minimum_length} \
+        {input.reads} | gzip > {output.reads}) &> {log}"
+
+################################################################################
+### Clipping reads
+################################################################################
+
+rule clip_reads:
+    input:
+        reads = os.path.join(config["output_dir"], "{sample}/trimmed_first_bases.fastq.gz"),
+    output:
+        reads = os.path.join(config["output_dir"], "{sample}", "pro.clipped.fastq.gz")
+    params:
+        v = "-v",
+        n = "-n",
+        l = "20",
+        c = "-c",
+        adapter = lambda wildcards: config[wildcards.sample]['adapter'],
+        z = "-z"
+    log:
+        os.path.join(config["local_log"], "clip_reads_{sample}.log")
+    singularity:
+        "docker://zavolab/fastx:0.0.14"
+    shell:
+        "(fastx_clipper \
+        {params.v} \
+        {params.n} \
+        -l {params.l} \
+        {params.c} \
+        {params.z} \
+        -a {params.adapter} \
+        -i <(zcat {input.reads}) \
+        -o {output.reads}) &> {log}"
+
+################################################################################
+### Trimming reads
+################################################################################
+
+rule trim_reads:
+    input:
+        reads = os.path.join(config["output_dir"], "{sample}/pro.clipped.fastq.gz")
+    output:
+        reads = os.path.join(config["output_dir"], "{sample}/pro.trimmed.fastq.gz"),
+    params:
+        v = "-v",
+        l = "20",
+        t = lambda wildcards: config[wildcards.sample]['minimum_quality'],
+        Q = lambda wildcards: config[wildcards.sample]['quality_type'],
+        z = "-z"
+    log:
+        os.path.join(config["local_log"], "trim_reads_{sample}.log")
+    singularity:
+        "docker://zavolab/fastx:0.0.14"
+    shell:
+        "(fastq_quality_trimmer \
+        {params.v} \
+        -l {params.l} \
+        -t {params.t} \
+        -Q {params.Q} \
+        {params.z} \
+        -i <(zcat {input.reads}) \
+        -o {output.reads}) &> {log}"
+
+################################################################################
+### Filtering reads
+################################################################################
+
+rule filter_reads:
+    input:
+        reads = os.path.join(config["output_dir"], "{sample}/pro.trimmed.fastq.gz"),
+    output:
+        reads = os.path.join(config["output_dir"], "{sample}/pro.filtered.fastq.gz"),
+    params:
+        v = "-v",
+        q = lambda wildcards: config[wildcards.sample]['minimum_quality'],
+        p = "90",
+        z = "-z",
+        Q = lambda wildcards: config[wildcards.sample]['quality_type']
+    log:
+        os.path.join(config["local_log"], "filter_reads_{sample}.log")
+    singularity:
+        "docker://zavolab/fastx:0.0.14"
+    shell:
+        "(fastq_quality_filter \
+        {params.v} \
+        -q {params.q} \
+        -p {params.p} \
+        -Q {params.Q} \
+        {params.z} \
+        -i <(zcat {input.reads}) \
+        -o {output.reads}) &> {log}"
+
+################################################################################
+### Convert fastq to fasta
+################################################################################
+
+rule fastq_to_fasta:
+    input:
+        reads = os.path.join(config["output_dir"], "{sample}/pro.filtered.fastq.gz"),
+    output:
+        reads = os.path.join(config["output_dir"], "{sample}/pro.filtered.fasta"),
+    params:
+        v = "-v",
+        n = "-n",
+        r = "-r"
+    log:
+        os.path.join(config["local_log"], "fastq_to_fasta_{sample}.log")
+    singularity:
+        "docker://zavolab/fastx:0.0.14"
+    shell:
+        "(fastq_to_fasta \
+        {params.v} \
+        {params.n} \
+        {params.r} \
+        -i <(zcat {input.reads}) \
+        -o {output.reads}) &> {log}"
+
+################################################################################
+### Map reads to other genes (rRNA, tRNA, etc...)
+################################################################################
+
+rule map_to_other_genes:
+    input:
+        reads = os.path.join(config["output_dir"], "{sample}/pro.filtered.fasta"),
+        index = config["other_RNAs_index"],
+        sequence = config["other_RNAs_sequence"]
+    output:
+        sam = os.path.join(config["output_dir"], "{sample}/other_genes.mapped.sam"),
+        reads = os.path.join(config["output_dir"], "{sample}/other_genes.unmapped.fasta")
+    params:
+        silent = "--silent",
+        accuracy = "90"
+    log:
+        os.path.join(config["local_log"], "map_to_other_genes_{sample}.log")
+    threads:    8
+    singularity:
+        "docker://zavolab/segemehl:0.2.0"
+    shell:
+        "(segemehl.x \
+        {params.silent} \
+        -i {input.index} \
+        -d {input.sequence} \
+        -q {input.reads} \
+        --accuracy {params.accuracy} \
+        --threads {threads} \
+        -o {output.sam} \
+        -u {output.reads} ) &> {log}"
+
+################################################################################
+### Count overrepresented sequences from other rRNAs (e.g. rRNA)
+################################################################################
+
+rule count_overrepresented_sequences_other:
+    input:
+        sam = os.path.join(config["output_dir"], "{sample}/other_genes.mapped.sam"),
+        script = "scripts/find_overepresented_sequences.py"
+    output:
+        overrepresented_sequences_counts = os.path.join(config["output_dir"], "{sample}/overepressented_sequences_other.txt")
+    log:
+        os.path.join(config["local_log"], "count_overrepresented_sequences_other_{sample}.log")
+    singularity:
+        "docker://fgypas/python_pysam:3.6.5_0.15.1"
+    shell:
+        "(python {input.script} \
+        --sam {input.sam} \
+        --out {output.overrepresented_sequences_counts}) &> {log}"
+
+################################################################################
+### Map reads to other genes (rRNA, tRNA, etc...)
+################################################################################
+
+rule map_to_transcripts:
+    input:
+        reads = os.path.join(config["output_dir"], "{sample}/other_genes.unmapped.fasta"),
+        index = config["transcripts_index"],
+        sequence = config["transcripts_sequence"]
+    output:
+        sam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.sam"),
+        reads = os.path.join(config["output_dir"], "{sample}/transcripts.unmapped.fasta")
+    params:
+        silent = "--silent",
+        accuracy = "90"
+    log:
+        os.path.join(config["local_log"], "map_to_transcripts_{sample}.log")
+    threads:    8
+    singularity:
+        "docker://zavolab/segemehl:0.2.0"
+    shell:
+        "(segemehl.x \
+        {params.silent} \
+        -i {input.index} \
+        -d {input.sequence} \
+        -q {input.reads} \
+        --accuracy {params.accuracy} \
+        --threads {threads} \
+        -o {output.sam} \
+        -u {output.reads} ) &> {log}"
+
+################################################################################
+### Remove multimappers
+################################################################################
+
+rule remove_multimappers:
+    input:
+        sam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.sam")
+    output:
+        sam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.sam")
+    log:
+        os.path.join(config["local_log"], "remove_multimappers_{sample}.log")
+    threads:    1
+    shell:
+        "(grep -P \"^@|\tNH:i:1\t\" {input.sam} > {output.sam}) &> {log}"
+
+################################################################################
+### SAM to BAM sort and index
+################################################################################
+
+rule sam2bam_sort_and_index:
+    input:
+        sam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.sam")
+    output:
+        bam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.sorted.bam"),
+        bai = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.sorted.bam.bai")
+    params:
+        tmp_prefix = os.path.join(config["output_dir"], "{sample}/sort_tmp")
+    log:
+        os.path.join(config["local_log"], "sam2bam_sort_and_index_{sample}.log")
+    threads: 4
+    singularity:
+        "docker://zavolab/samtools:1.8"
+    shell:
+        "(samtools view -bS {input.sam} -o {output.bam}.unsorted.bam && "
+        "samtools sort -T {params.tmp_prefix} -@ {threads} {output.bam}.unsorted.bam -o {output.bam} && "
+        "samtools index {output.bam} && "
+        "rm {output.bam}.unsorted.bam) &> {log}"
+
+################################################################################
+### Read length histogram
+################################################################################
+
+rule read_length_histogram:
+    input:
+        sam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.sam")
+    output:
+        read_length_plot = os.path.join(config["output_dir"], "{sample}/read_length/read_length_histogram.pdf")
+    params:
+        dir = os.path.join(config["output_dir"], "{sample}/read_length")
+    log:
+        os.path.join(config["local_log"], "read_length_histogram_{sample}.log")
+    threads:    1
+    singularity:
+        "docker://zavolab/rcrunch_python:1.0"
+    shell:
+        "(python scripts/plot_read_lengths.py \
+        --sam {input.sam} \
+        --outdir {params.dir}) &> {log}"
+
+################################################################################
+### Determine P-site offset
+################################################################################
+
+rule determine_p_site_offset:
+    input:
+        bam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.sorted.bam"),
+        transcript_id_gene_id_CDS = config["transcript_id_gene_id_CDS"]
+    output:
+        p_site_offsets = os.path.join(config["output_dir"], "{sample}/p_site_offsets/alignment_offset.json"),
+        p_site_offset_dir = directory(os.path.join(config["output_dir"], "{sample}/p_site_offsets"))
+    params:
+        outdir = os.path.join(config["output_dir"], "{sample}/p_site_offsets")
+    log:
+        os.path.join(config["local_log"], "determine_p_site_offset_{sample}.log")
+    threads: 1
+    singularity:
+        "docker://fgypas/python_pysam:3.6.5_0.15.1"
+    shell:
+        "(mkdir -p {params.outdir} && "
+        "python scripts/determine_p_site_offsets.py "
+        "--bam {input.bam} "
+        "--cds_coordinates {input.transcript_id_gene_id_CDS} "
+        "--outdir {params.outdir}) &> {log}"
+
+################################################################################
+### Count reads
+################################################################################
+
+rule count_reads:
+    input:
+        bam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.sorted.bam"),
+        transcript_id_gene_id_CDS = config["transcript_id_gene_id_CDS"],
+        p_site_offsets = os.path.join(config["output_dir"], "{sample}/p_site_offsets/alignment_offset.json")
+    output:
+        _counts = os.path.join(config["output_dir"], "{sample}/counts/counts.tsv"),
+        _count_dir = directory(os.path.join(config["output_dir"], "{sample}/counts"))
+    params:
+        outdir = os.path.join(config["output_dir"], "{sample}/counts")
+    log:
+        os.path.join(config["local_log"], "count_reads_{sample}.log")
+    threads:    1
+    singularity:
+        "docker://fgypas/python_pysam:3.6.5_0.15.1"
+    shell:
+        "(python scripts/count_reads.py \
+        --bam {input.bam} \
+        --tsv {input.transcript_id_gene_id_CDS} \
+        --json {input.p_site_offsets} \
+        --outdir {params.outdir})"
+
+################################################################################
+### Check Periodicity
+################################################################################
+
+rule check_periodicity:
+    input:
+        bam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.sorted.bam"),
+        transcript_id_gene_id_CDS = config["transcript_id_gene_id_CDS"],
+        p_site_offsets = os.path.join(config["output_dir"], "{sample}/p_site_offsets/alignment_offset.json")
+    output:
+        start_periodicity = os.path.join(config["output_dir"], "{sample}/periodicity/periodicity_start.pdf"),
+        stop_periodicity = os.path.join(config["output_dir"], "{sample}/periodicity/periodicity_stop.pdf"),
+        dict_periodicity = os.path.join(config["output_dir"], "{sample}/periodicity/Periodicity_Analysis_Start_Ribo_Seq.txt")
+    params:
+        outdir = os.path.join(config["output_dir"], "{sample}/periodicity"),
+        codnum = 100
+    log:
+        os.path.join(config["local_log"], "check_periodicity_{sample}.log")
+    threads:    1
+    singularity:
+        "docker://zavolab/rcrunch_python:1.0"
+    shell:
+        "(mkdir -p {params.outdir} && "
+        "python scripts/check_periodicity.py \
+        --bam {input.bam} \
+        --tsv {input.transcript_id_gene_id_CDS} \
+        --json {input.p_site_offsets} \
+        --outdir {params.outdir} \
+        --codnum {params.codnum}) &> {log}"
+
+################################################################################
+### Filter reads based on selected read lengths and offsets
+### (Create a-site profile)
+################################################################################
+
+rule filter_reads_based_on_read_lengths_and_offsets:
+    input:
+        bam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.sorted.bam"),
+        p_site_offsets = os.path.join(config["output_dir"], "{sample}/p_site_offsets/alignment_offset.json")
+    output:
+        bam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.a_site_profile.bam"),
+    log:
+        os.path.join(config["local_log"], "filter_reads_based_on_read_lengths_and_offsets_{sample}.log")
+    threads:    1
+    singularity:
+        "docker://fgypas/python_pysam:3.6.5_0.15.1"
+    shell:
+        "(python scripts/filter_reads_based_on_read_lengths_and_offsets.py \
+        --bam {input.bam} \
+        --p_site_offsets {input.p_site_offsets} \
+        --bam_out {output.bam}) &> {log}"
+
+################################################################################
+### SAM to BAM sort and index a-site profile
+################################################################################
+
+rule bam_sort_and_index:
+    input:
+        bam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.a_site_profile.bam"),
+    output:
+        bam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.a_site_profile.sorted.bam"),
+        bai = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.a_site_profile.sorted.bam.bai"),
+    log:
+        os.path.join(config["local_log"], "bam_sort_and_index_{sample}.log")
+    threads:    1
+    singularity:
+        "docker://zavolab/samtools:1.8"
+    shell:
+        "(samtools sort {input.bam} > {output.bam}; \
+         samtools index {output.bam};) &> {log}"
+         
+################################################################################
+### Generate Codon-Resolution Profiles (A-site & P-site)
+################################################################################
+
+rule generate_codon_profiles:
+    input:
+        bam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.sorted.bam"),
+        bai = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.sorted.bam.bai"),
+        transcript_id_gene_id_CDS = config["transcript_id_gene_id_CDS"],
+        p_site_offsets = os.path.join(config["output_dir"], "{sample}/p_site_offsets/alignment_offset.json")
+    output:
+        profile = os.path.join(config["output_dir"], "{sample}/codon_profiles/site_profiles_codon_utr_cds.tsv")
+    params:
+        outdir = os.path.join(config["output_dir"], "{sample}/codon_profiles")
+    log:
+        os.path.join(config["local_log"], "generate_codon_profiles_{sample}.log")
+    threads: 1
+    singularity:
+        "docker://fgypas/python_pysam:3.6.5_0.15.1"
+    shell:
+        "(python scripts/generate_codon_profiles.py "
+        "--bam {input.bam} "
+        "--cds_coordinates {input.transcript_id_gene_id_CDS} "
+        "--offset_json {input.p_site_offsets} "
+        "--outdir {params.outdir} --verbose) &> {log}"

@@ -1,0 +1,8 @@
+name: riboseq_pipeline
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.10
+  - snakemake=7.32.4
+  - pulp=2.7.0

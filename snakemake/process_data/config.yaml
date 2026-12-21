@@ -1,0 +1,24 @@
+---
+  ##############################################################################
+  ### Annotation
+  ##############################################################################
+  other_RNAs_sequence: "../annotation/txome_rRNAs_joao.fa"
+  other_RNAs_index: "../prepare_annotation/results/other_RNAs_sequence.idx"
+  transcripts_sequence: "../prepare_annotation/results/longest_pc_transcript_per_gene.fa"
+  transcripts_index: "../prepare_annotation/results/longest_pc_transcript_per_gene.idx"
+  transcript_id_gene_id_CDS: "../prepare_annotation/results/transcript_id_gene_id_CDS.tsv"
+  oligos: "../annotation/oligos.txt"
+  ##############################################################################
+  ### Output and log directory
+  ##############################################################################
+  output_dir: "results"
+  local_log: "logs/local_log"
+  cluster_log: "logs/cluster_log"
+  ##############################################################################
+  ### sample info
+  ##############################################################################
+  input_dir: "samples"
+  input_reads_pattern: ".fastq.gz"
+  sample: ["example"]
+  example: {adapter: "GATCGGAAGAGCACA", minimum_quality: 20, quality_type: 33, trim_bases_5_prime: 5}
+...

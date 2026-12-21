@@ -1,0 +1,121 @@
+configfile: "config.yaml"
+
+localrules: create_tab_delimited_CDS_file, create_bed_CDS_file, finish
+
+#################################################################################
+### Finish rule
+#################################################################################
+
+rule finish:
+	input:
+		idx_other = os.path.join(config["output_dir"], "other_RNAs_sequence.idx"),
+		idx_transcripts = os.path.join(config["output_dir"], "longest_pc_transcript_per_gene.idx"),
+		bed = os.path.join(config["output_dir"], "transcript_id_gene_id_CDS.bed")
+
+#################################################################################
+### Select longest protein coding transcripts
+#################################################################################
+
+rule select_longest_coding_transcripts:
+	input:
+		gtf = config["gtf"],
+		script = os.path.join(config["scripts"], "find_longest_coding_transcripts.py")
+	output:
+		gtf = os.path.join(config["output_dir"], "longest_pc_transcript_per_gene.gtf")
+	log:
+		os.path.join(config["local_log"], "select_longest_coding_transcript.log")
+	singularity:
+		"docker://zavolab/python_htseq:3.6.5_0.10.0"
+	shell:
+		"({input.script} \
+		--gtf {input.gtf} \
+		--out {output.gtf} \
+		) &> {log}"
+
+#################################################################################
+### Generate segemehl index for other RNAs
+#################################################################################
+
+rule generate_segemehl_index_other_RNAs:
+	input:
+		sequence = config["other_RNAs_sequence"]
+	output:
+		idx = os.path.join(config["output_dir"], "other_RNAs_sequence.idx")
+	log:
+		os.path.join(config["local_log"], "generate_segemehl_index_other_RNAs.log")
+	singularity:
+		"docker://zavolab/segemehl:0.2.0"
+	shell:
+		"(segemehl.x -x {output.idx} -d {input.sequence}) &> {log}"
+
+#################################################################################
+### Extract transcripts
+#################################################################################
+
+rule extract_transcript_sequences:
+	input:
+		gtf = os.path.join(config["output_dir"], "longest_pc_transcript_per_gene.gtf"),
+		genome = config["genome"]
+	output:
+		transcripts = os.path.join(config["output_dir"], "longest_pc_transcript_per_gene.fa")
+	log:
+		os.path.join(config["local_log"], "extract_transcript_sequences.log")
+	singularity:
+		"docker://zavolab/cufflinks:2.2.1"
+	shell:
+		"(gffread {input.gtf} \
+		-g {input.genome} \
+		-w {output.transcripts}) &> {log}"
+
+#################################################################################
+### Generate transcript id, gene id, CDS table
+#################################################################################
+
+rule create_tab_delimited_CDS_file:
+	input:
+		gtf = os.path.join(config["output_dir"], "longest_pc_transcript_per_gene.gtf"),
+		transcripts = os.path.join(config["output_dir"], "longest_pc_transcript_per_gene.fa"),
+		script = os.path.join(config["scripts"], "create_tab_delimited_CDS_file.py")
+	output:
+		tsv = os.path.join(config["output_dir"], "transcript_id_gene_id_CDS.tsv")
+	log:
+		os.path.join(config["local_log"], "create_tab_delimited_CDS_file.log")
+	singularity:
+		"docker://zavolab/python_htseq_biopython:3.6.5_0.10.0_1.71"
+	shell:
+		"({input.script} \
+		--gtf {input.gtf} \
+		--fasta {input.transcripts} \
+		--out {output.tsv}) &> {log}"
+
+#################################################################################
+### BED CDS table
+#################################################################################
+
+rule create_bed_CDS_file:
+	input:
+		tsv = os.path.join(config["output_dir"], "transcript_id_gene_id_CDS.tsv")
+	output:
+		bed = os.path.join(config["output_dir"], "transcript_id_gene_id_CDS.bed")
+	log:
+		os.path.join(config["local_log"], "create_bed_CDS_file.log")
+	# singularity:
+	# 	"docker://zavolab/python_htseq_biopython:3.6.5_0.10.0_1.71"
+	shell:
+		"(tail -n+2 {input.tsv} | awk \'{{print $1 \"\t\" $3-1 \"\t\" $4 \"\t\" $2 }}\' > {output.bed}) &> {log}"
+
+#################################################################################
+### Generate segemehl index for transcripts
+#################################################################################
+
+rule generate_segemehl_index_transcripts:
+	input:
+		sequence = os.path.join(config["output_dir"], "longest_pc_transcript_per_gene.fa")
+	output:
+		idx = os.path.join(config["output_dir"], "longest_pc_transcript_per_gene.idx")
+	log:
+		os.path.join(config["local_log"], "generate_segemehl_index_transcripts.log")
+	singularity:
+		"docker://zavolab/segemehl:0.2.0"
+	shell:
+		"(segemehl.x -x {output.idx} -d {input.sequence}) &> {log}"
