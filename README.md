@@ -48,7 +48,7 @@ bash Miniconda3-latest-Linux-x86_64.sh
 ### Step 3: Clone the repository
 
 ```
-git clone https://github.com/<owner>/riboseq.git
+git clone https://github.com/zavolanlab/riboseq_pipeline.git
 ```
 
 ### Step 4: Create the conda environment
@@ -56,7 +56,7 @@ git clone https://github.com/<owner>/riboseq.git
 The environment has the versions the workflows are tested with: Python 3.10 and Snakemake 7.32.4. Snakemake 8 does not
 have the `--cluster` option used by the run scripts.
 ```
-conda env create -f riboseq/environment.yml
+conda env create -f riboseq_pipeline/environment.yml
 ```
 
 Activate the environment
@@ -80,7 +80,7 @@ snakemake --version
 
 Go in the snakemake directory and create a new annotation directory
 ```
-cd riboseq/snakemake
+cd riboseq_pipeline/snakemake
 mkdir annotation
 cd annotation
 ```
@@ -123,6 +123,7 @@ And finally run the pipeline. This script is configured for the Slurm Workload M
 ```
 nohup bash run_snakefile.sh &
 ```
+
 #### Process data workflow
 
 Once the prepare_annotation pipeline is complete you can move to the 'snakemake/process_data' directory. Copy or create a hard link of the Ribo-Seq samples you want to process in the 'samples' directory. Fill in the config.yaml file. 
@@ -136,3 +137,9 @@ And finally run the pipeline. This script is configured for the Slurm Workload M
 ```
 nohup bash run_snakefile.sh &
 ```
+
+## Contributors
+
+Original developers:
+* Inayat Ullah Irshad ([samarnwinter](https://github.com/samarnwinter))
+* Meric Ataman ([meric466](https://github.com/meric466))
