@@ -1,0 +1,44 @@
+---
+  ##############################################################################
+  ### Genomes
+  ### species: the genomes to use. For each of them, "genomes" gives the genome
+  ### with repeats masked as N, its annotation, and its rDNA repeat unit as a
+  ### GenBank file. Sequence names get the name of the species as a prefix, e.g.
+  ### mouse_rDNA and mouse_chr1.
+  ### Use UCSC's masked genomes (<assembly>.fa.masked.gz): they mask tRNA, snRNA
+  ### and similar genes in every species. Ensembl's mask them in mouse but not in
+  ### human, so that mouse tRNA reads would seem to be human.
+  ##############################################################################
+  species: ["human", "mouse"]
+  genomes:
+    human:
+      genome: "../annotation/hg38.fa.masked.gz"
+      gtf: "../annotation/gencode.v50.primary_assembly.basic.annotation.gtf.gz"
+      rdna: "../annotation/KY962518.1.gb"
+    mouse:
+      genome: "../annotation/mm39.fa.masked.gz"
+      gtf: "../annotation/gencode.vM39.primary_assembly.basic.annotation.gtf.gz"
+      rdna: "../annotation/BK000964.3.gb"
+  sjdb_overhang: 74 # longest read minus 1
+  ##############################################################################
+  ### Reads: number drawn at random from each sample (0 = all reads), and the
+  ### shortest read that is mapped after trimming
+  ##############################################################################
+  reads_per_sample: 1000000
+  seed: 1
+  minimum_length: 20
+  ##############################################################################
+  ### Output and log directory
+  ##############################################################################
+  output_dir: "results"
+  local_log: "logs/local_log"
+  cluster_log: "logs/cluster_log"
+  ##############################################################################
+  ### sample info, in the same format as for process_data: adapter,
+  ### trim_bases_5_prime and, optionally, trim_bases_3_prime and trim_poly_a
+  ##############################################################################
+  input_dir: "../process_data/samples"
+  input_reads_pattern: ".fastq.gz"
+  sample: ["example"]
+  example: {adapter: "GATCGGAAGAGCACA", trim_bases_5_prime: 5}
+...

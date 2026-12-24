@@ -3,9 +3,10 @@ import sys
 configfile: "config.yaml"
 
 sys.path.insert(0, os.path.join(workflow.basedir, "..", "common"))
+sys.dont_write_bytecode = True  # no __pycache__ in the repository
 import readmes
 
-localrules: create_tab_delimited_CDS_file, create_bed_CDS_file, write_readmes, finish
+localrules: create_tab_delimited_CDS_file, create_bed_CDS_file, index_transcript_sequences, create_transcriptome_gtf, write_readmes, finish
 
 #################################################################################
 ### Finish rule
@@ -16,6 +17,7 @@ rule finish:
 		idx_other = os.path.join(config["output_dir"], "other_RNAs_sequence.idx"),
 		idx_transcripts = os.path.join(config["output_dir"], "longest_pc_transcript_per_gene.idx"),
 		bed = os.path.join(config["output_dir"], "transcript_id_gene_id_CDS.bed"),
+		transcriptome_gtf = os.path.join(config["output_dir"], "longest_pc_transcript_per_gene.transcriptome.gtf"),
 		readme = os.path.join(config["output_dir"], "README.md")
 
 #################################################################################
@@ -26,7 +28,8 @@ rule write_readmes:
 	input:
 		idx_other = os.path.join(config["output_dir"], "other_RNAs_sequence.idx"),
 		idx_transcripts = os.path.join(config["output_dir"], "longest_pc_transcript_per_gene.idx"),
-		bed = os.path.join(config["output_dir"], "transcript_id_gene_id_CDS.bed")
+		bed = os.path.join(config["output_dir"], "transcript_id_gene_id_CDS.bed"),
+		transcriptome_gtf = os.path.join(config["output_dir"], "longest_pc_transcript_per_gene.transcriptome.gtf")
 	output:
 		readme = os.path.join(config["output_dir"], "README.md"),
 		local_log = os.path.join(config["local_log"], "README.md"),
@@ -125,6 +128,41 @@ rule create_bed_CDS_file:
 	# 	"docker://zavolab/python_htseq_biopython:3.6.5_0.10.0_1.71"
 	shell:
 		"(tail -n+2 {input.tsv} | awk \'{{print $1 \"\t\" $3-1 \"\t\" $4 \"\t\" $2 }}\' > {output.bed}) &> {log}"
+
+#################################################################################
+### Index and annotation of the transcript sequences, to show them in IGV
+#################################################################################
+
+rule index_transcript_sequences:
+	input:
+		sequence = os.path.join(config["output_dir"], "longest_pc_transcript_per_gene.fa")
+	output:
+		fai = os.path.join(config["output_dir"], "longest_pc_transcript_per_gene.fa.fai")
+	log:
+		os.path.join(config["local_log"], "index_transcript_sequences.log")
+	singularity:
+		"docker://quay.io/biocontainers/samtools@sha256:d9652375d1cccafca56738b2c7c4fe6c5234dd798af3c3874f96f5f49f92c8a1" # samtools 1.25
+	shell:
+		"(samtools faidx {input.sequence}) &> {log}"
+
+rule create_transcriptome_gtf:
+	input:
+		gtf = os.path.join(config["output_dir"], "longest_pc_transcript_per_gene.gtf"),
+		fai = os.path.join(config["output_dir"], "longest_pc_transcript_per_gene.fa.fai"),
+		cds = os.path.join(config["output_dir"], "transcript_id_gene_id_CDS.tsv"),
+		script = os.path.join(config["scripts"], "create_transcriptome_gtf.py")
+	output:
+		gtf = os.path.join(config["output_dir"], "longest_pc_transcript_per_gene.transcriptome.gtf")
+	log:
+		os.path.join(config["local_log"], "create_transcriptome_gtf.log")
+	singularity:
+		"docker://quay.io/biocontainers/pysam@sha256:e12562b292806437eccb5147d68612528e2dcf378ee71445761092b97f941d6e" # pysam 0.24.1
+	shell:
+		"(python {input.script} \
+		--gtf {input.gtf} \
+		--fai {input.fai} \
+		--cds {input.cds} \
+		--out {output.gtf}) &> {log}"
 
 #################################################################################
 ### Generate segemehl index for transcripts

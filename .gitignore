@@ -13,3 +13,9 @@ snakemake/process_data/nohup.out
 snakemake/process_data/dag.png
 snakemake/process_data/samples/*
 !snakemake/process_data/samples/example.fastq.gz
+snakemake/map_to_genome/.snakemake/
+snakemake/map_to_genome/logs/
+snakemake/map_to_genome/results/
+snakemake/map_to_genome/nohup.out
+snakemake/map_to_genome/dag.png
+__pycache__/

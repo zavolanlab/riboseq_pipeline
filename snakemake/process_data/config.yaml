@@ -6,6 +6,7 @@
   other_RNAs_index: "../prepare_annotation/results/other_RNAs_sequence.idx"
   transcripts_sequence: "../prepare_annotation/results/longest_pc_transcript_per_gene.fa"
   transcripts_index: "../prepare_annotation/results/longest_pc_transcript_per_gene.idx"
+  transcripts_gtf: "../prepare_annotation/results/longest_pc_transcript_per_gene.transcriptome.gtf"
   transcript_id_gene_id_CDS: "../prepare_annotation/results/transcript_id_gene_id_CDS.tsv"
   oligos: "../annotation/oligos.txt"
   ##############################################################################
@@ -16,6 +17,13 @@
   cluster_log: "logs/cluster_log"
   ##############################################################################
   ### sample info
+  ### adapter: 3' adapter. Optional settings:
+  ### trim_bases_3_prime: bases removed before the adapter, and trim_poly_a: true to
+  ### remove a poly(A) tail after that. For SMARTer smRNA-Seq kits, use adapter
+  ### AGATCGGAAGAGC, trim_bases_5_prime 3, trim_bases_3_prime 14 (the part of the
+  ### tail that comes from the primer) and trim_poly_a: true.
+  ### minimum_mapped_length: shortest read kept after mapping to the transcripts
+  ### (default 20).
   ##############################################################################
   input_dir: "samples"
   input_reads_pattern: ".fastq.gz"

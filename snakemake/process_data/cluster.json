@@ -8,6 +8,12 @@
     "name": "{rule}.{wildcards}",
     "out": "$PWD/logs/cluster_log/{rule}.{wildcards}-%j-%N.out"
   },
+  "clip_reads":
+  {
+    "time": "05:00:00",
+    "threads":"8",
+    "mem":"4G"
+  },
   "map_to_other_genes":
   {
     "time": "06:00:00",

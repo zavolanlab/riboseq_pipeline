@@ -1,0 +1,320 @@
+################################################################################
+### Optional workflow, not part of the standard processing of Ribo-seq data.
+### Maps a random sample of reads with STAR to the rDNA repeat units and the
+### repeat-masked genomes of one or more species, to see which species and which
+### regions the reads come from.
+################################################################################
+
+import sys
+
+configfile: "config.yaml"
+
+sys.path.insert(0, os.path.join(workflow.basedir, "..", "common"))
+sys.dont_write_bytecode = True  # no __pycache__ in the repository
+import igv
+import readmes
+
+localrules: merge_read_origin, write_igv_session, write_readmes, finish
+
+GENOME_DIR = os.path.join(config["output_dir"], "genome")
+SPECIES = config["species"]
+
+
+def raw_reads(sample):
+    """FASTQ files of a sample: its "reads" list in the config (e.g. one file per lane), or {sample}{pattern} in input_dir."""
+    return config[sample].get("reads") or [os.path.join(config["input_dir"], sample + config["input_reads_pattern"])]
+
+################################################################################
+### Finish rule
+################################################################################
+
+rule finish:
+    input:
+        readme = os.path.join(config["output_dir"], "README.md")
+
+################################################################################
+### Write a README.md in every output folder
+################################################################################
+
+rule write_readmes:
+    input:
+        session = os.path.join(config["output_dir"], "igv_sessions", "genome_alignments.xml"),
+        origin = os.path.join(config["output_dir"], "read_origin.tsv")
+    output:
+        readme = os.path.join(config["output_dir"], "README.md"),
+        genome = os.path.join(GENOME_DIR, "README.md"),
+        index = os.path.join(GENOME_DIR, "STAR_index", "README.md"),
+        sessions = os.path.join(config["output_dir"], "igv_sessions", "README.md"),
+        samples = expand(os.path.join(config["output_dir"], "{sample}", "README.md"), sample=config["sample"]),
+        local_log = os.path.join(config["local_log"], "README.md"),
+        cluster_log = os.path.join(config["cluster_log"], "README.md")
+    run:
+        readmes.write_map_to_genome(config, workflow.basedir, {sample: raw_reads(sample) for sample in config["sample"]})
+
+################################################################################
+### Join the rDNA units and the repeat-masked genomes of all species
+################################################################################
+
+rule build_genome:
+    input:
+        genomes = [config["genomes"][species]["genome"] for species in SPECIES],
+        gtfs = [config["genomes"][species]["gtf"] for species in SPECIES],
+        rdna = [config["genomes"][species]["rdna"] for species in SPECIES],
+        script = "scripts/build_genome.py"
+    output:
+        fasta = os.path.join(GENOME_DIR, "rDNA_and_masked_genome.fa"),
+        gtf = temp(os.path.join(GENOME_DIR, "rDNA_and_masked_genome.unsorted.gtf"))
+    params:
+        genomes = " ".join("--genome {} {genome} {gtf} {rdna}".format(species, **config["genomes"][species]) for species in SPECIES)
+    log:
+        os.path.join(config["local_log"], "build_genome.log")
+    singularity:
+        "docker://quay.io/biocontainers/pysam@sha256:e12562b292806437eccb5147d68612528e2dcf378ee71445761092b97f941d6e" # pysam 0.24.1
+    shell:
+        "(python {input.script} \
+        {params.genomes} \
+        --fasta {output.fasta} \
+        --gtf {output.gtf}) &> {log}"
+
+################################################################################
+### Index the genome and the annotation for IGV
+################################################################################
+
+rule index_genome_sequence:
+    input:
+        fasta = os.path.join(GENOME_DIR, "rDNA_and_masked_genome.fa")
+    output:
+        fai = os.path.join(GENOME_DIR, "rDNA_and_masked_genome.fa.fai")
+    log:
+        os.path.join(config["local_log"], "index_genome_sequence.log")
+    singularity:
+        "docker://quay.io/biocontainers/samtools@sha256:d9652375d1cccafca56738b2c7c4fe6c5234dd798af3c3874f96f5f49f92c8a1" # samtools 1.25
+    shell:
+        "(samtools faidx {input.fasta}) &> {log}"
+
+rule sort_and_index_annotation:
+    input:
+        gtf = os.path.join(GENOME_DIR, "rDNA_and_masked_genome.unsorted.gtf"),
+        script = "scripts/sort_annotation.py"
+    output:
+        gtf = os.path.join(GENOME_DIR, "rDNA_and_masked_genome.gtf.gz"),
+        index = os.path.join(GENOME_DIR, "rDNA_and_masked_genome.gtf.gz.tbi"),
+        genes = os.path.join(GENOME_DIR, "rDNA_and_masked_genome.genes.gtf")
+    params:
+        species = SPECIES[0]
+    log:
+        os.path.join(config["local_log"], "sort_and_index_annotation.log")
+    singularity:
+        "docker://quay.io/biocontainers/pysam@sha256:e12562b292806437eccb5147d68612528e2dcf378ee71445761092b97f941d6e" # pysam 0.24.1
+    shell:
+        "(python {input.script} \
+        --gtf {input.gtf} \
+        --out {output.gtf} \
+        --genes {output.genes} \
+        --species {params.species}) &> {log}"
+
+################################################################################
+### STAR index
+################################################################################
+
+rule generate_star_index:
+    input:
+        fasta = os.path.join(GENOME_DIR, "rDNA_and_masked_genome.fa"),
+        gtf = os.path.join(GENOME_DIR, "rDNA_and_masked_genome.unsorted.gtf")
+    output:
+        index = expand(os.path.join(GENOME_DIR, "STAR_index", "{file}"), file=["Genome", "SA", "SAindex", "genomeParameters.txt", "chrName.txt"])
+    params:
+        STAR_index_dir = os.path.join(GENOME_DIR, "STAR_index"),
+        overhang = config["sjdb_overhang"]
+    log:
+        os.path.join(config["local_log"], "generate_star_index.log")
+    threads:    24
+    singularity:
+        "docker://quay.io/biocontainers/star@sha256:447886673c383effdab947ef6a1d8b183890668c529c187b83ddac9e2cfc0610" # STAR 2.7.11b
+    shell:
+        "(STAR \
+        --runMode genomeGenerate \
+        --runThreadN {threads} \
+        --genomeDir {params.STAR_index_dir} \
+        --genomeFastaFiles {input.fasta} \
+        --sjdbGTFfile {input.gtf} \
+        --sjdbOverhang {params.overhang} \
+        --outFileNamePrefix {params.STAR_index_dir}/ \
+        --limitGenomeGenerateRAM 120000000000) &> {log}"
+
+################################################################################
+### Draw a random sample of reads from all FASTQ files of a sample
+################################################################################
+
+rule sample_reads:
+    input:
+        reads = lambda wildcards: raw_reads(wildcards.sample),
+        script = "scripts/sample_reads.py"
+    output:
+        reads = os.path.join(config["output_dir"], "{sample}", "sampled_reads.fastq.gz")
+    params:
+        number = config["reads_per_sample"],
+        seed = config["seed"]
+    log:
+        os.path.join(config["local_log"], "sample_reads_{sample}.log")
+    singularity:
+        "docker://quay.io/biocontainers/pysam@sha256:e12562b292806437eccb5147d68612528e2dcf378ee71445761092b97f941d6e" # pysam 0.24.1
+    shell:
+        "(python {input.script} \
+        --fastq {input.reads} \
+        --number {params.number} \
+        --seed {params.seed} \
+        --out {output.reads}) &> {log}"
+
+################################################################################
+### Clip the reads as in process_data (same settings of the sample), but keep reads
+### without adapter and reads of low quality.
+################################################################################
+
+rule trim_reads:
+    input:
+        reads = os.path.join(config["output_dir"], "{sample}", "sampled_reads.fastq.gz")
+    output:
+        reads = os.path.join(config["output_dir"], "{sample}", "trimmed_reads.fastq.gz"),
+        report = os.path.join(config["output_dir"], "{sample}", "trimming.json")
+    params:
+        cut = lambda wildcards: config[wildcards.sample]["trim_bases_5_prime"],
+        adapter = lambda wildcards: config[wildcards.sample]["adapter"],
+        cut_3_prime = lambda wildcards: "--cut -{}".format(config[wildcards.sample]["trim_bases_3_prime"]) if config[wildcards.sample].get("trim_bases_3_prime") else "",
+        poly_a = lambda wildcards: "--poly-a" if config[wildcards.sample].get("trim_poly_a") else "",
+        minimum_length = config["minimum_length"]
+    log:
+        os.path.join(config["local_log"], "trim_reads_{sample}.log")
+    threads:    4
+    singularity:
+        "docker://quay.io/biocontainers/cutadapt@sha256:d93aa80a1a9458686b80617f904b6c516cd5cd0c5ea9be69669e68d5ca47e1f2" # cutadapt 5.2
+    shell:
+        "(cutadapt \
+        --cores {threads} \
+        --cut {params.cut} \
+        --adapter {params.adapter} \
+        {input.reads} \
+        | cutadapt \
+        --cores {threads} \
+        {params.cut_3_prime} \
+        {params.poly_a} \
+        --minimum-length {params.minimum_length} \
+        --json {output.report} \
+        --output {output.reads} \
+        -) &> {log}"
+
+################################################################################
+### Map reads end to end; all best-scoring places of a read are primary alignments
+################################################################################
+
+rule map_reads:
+    input:
+        reads = os.path.join(config["output_dir"], "{sample}", "trimmed_reads.fastq.gz"),
+        index = expand(os.path.join(GENOME_DIR, "STAR_index", "{file}"), file=["Genome", "SA", "SAindex", "genomeParameters.txt", "chrName.txt"])
+    output:
+        bam = os.path.join(config["output_dir"], "{sample}", "Aligned.sortedByCoord.out.bam"),
+        log = os.path.join(config["output_dir"], "{sample}", "Log.final.out")
+    params:
+        STAR_index_dir = os.path.join(GENOME_DIR, "STAR_index"),
+        outFileNamePrefix = os.path.join(config["output_dir"], "{sample}", "")
+    log:
+        os.path.join(config["local_log"], "map_reads_{sample}.log")
+    threads:    12
+    singularity:
+        "docker://quay.io/biocontainers/star@sha256:447886673c383effdab947ef6a1d8b183890668c529c187b83ddac9e2cfc0610" # STAR 2.7.11b
+    shell:
+        "(STAR \
+        --runMode alignReads \
+        --alignEndsType EndToEnd \
+        --runThreadN {threads} \
+        --genomeDir {params.STAR_index_dir} \
+        --readFilesIn {input.reads} \
+        --readFilesCommand zcat \
+        --outFileNamePrefix {params.outFileNamePrefix} \
+        --genomeLoad NoSharedMemory \
+        --outSAMtype BAM SortedByCoordinate \
+        --outFilterType BySJout \
+        --outFilterMismatchNoverLmax 0.1 \
+        --outFilterMatchNmin 20 \
+        --outFilterScoreMinOverLread 0 \
+        --outFilterMatchNminOverLread 0 \
+        --twopassMode None \
+        --outBAMsortingThreadN {threads} \
+        --alignTranscriptsPerReadNmax 50000 \
+        --winAnchorMultimapNmax 50000 \
+        --outFilterMultimapNmax 50000 \
+        --outSAMprimaryFlag AllBestScore \
+        --outSAMattributes NH HI AS nM MD \
+        --limitOutSJcollapsed 5000000 \
+        --limitBAMsortRAM 15000000000 \
+        --limitOutSAMoneReadBytes 30000000) &> {log}"
+
+rule index_alignments:
+    input:
+        bam = os.path.join(config["output_dir"], "{sample}", "Aligned.sortedByCoord.out.bam")
+    output:
+        bai = os.path.join(config["output_dir"], "{sample}", "Aligned.sortedByCoord.out.bam.bai")
+    log:
+        os.path.join(config["local_log"], "index_alignments_{sample}.log")
+    singularity:
+        "docker://quay.io/biocontainers/samtools@sha256:d9652375d1cccafca56738b2c7c4fe6c5234dd798af3c3874f96f5f49f92c8a1" # samtools 1.25
+    shell:
+        "(samtools index {input.bam}) &> {log}"
+
+################################################################################
+### Count reads by species and region
+################################################################################
+
+rule count_read_origin:
+    input:
+        bam = os.path.join(config["output_dir"], "{sample}", "Aligned.sortedByCoord.out.bam"),
+        gtf = os.path.join(GENOME_DIR, "rDNA_and_masked_genome.gtf.gz"),
+        genes = os.path.join(GENOME_DIR, "rDNA_and_masked_genome.genes.gtf"),
+        trimming = os.path.join(config["output_dir"], "{sample}", "trimming.json"),
+        script = "scripts/count_read_origin.py"
+    output:
+        table = os.path.join(config["output_dir"], "{sample}", "read_origin.tsv"),
+        reads = os.path.join(config["output_dir"], "{sample}", "read_origin_by_read.tsv.gz")
+    params:
+        species = " ".join(SPECIES)
+    log:
+        os.path.join(config["local_log"], "count_read_origin_{sample}.log")
+    singularity:
+        "docker://quay.io/biocontainers/pysam@sha256:e12562b292806437eccb5147d68612528e2dcf378ee71445761092b97f941d6e" # pysam 0.24.1
+    shell:
+        "(python {input.script} \
+        --sample {wildcards.sample} \
+        --bam {input.bam} \
+        --gtf {input.gtf} \
+        --genes {input.genes} \
+        --species {params.species} \
+        --trimming {input.trimming} \
+        --table {output.table} \
+        --reads {output.reads}) &> {log}"
+
+rule merge_read_origin:
+    input:
+        tables = expand(os.path.join(config["output_dir"], "{sample}", "read_origin.tsv"), sample=config["sample"])
+    output:
+        table = os.path.join(config["output_dir"], "read_origin.tsv")
+    shell:
+        "awk 'FNR > 1 || NR == 1' {input.tables} > {output.table}"
+
+################################################################################
+### IGV session: genome, annotation and the alignments of all samples
+################################################################################
+
+rule write_igv_session:
+    input:
+        fasta = os.path.join(GENOME_DIR, "rDNA_and_masked_genome.fa"),
+        fai = os.path.join(GENOME_DIR, "rDNA_and_masked_genome.fa.fai"),
+        gtf = os.path.join(GENOME_DIR, "rDNA_and_masked_genome.gtf.gz"),
+        gtf_index = os.path.join(GENOME_DIR, "rDNA_and_masked_genome.gtf.gz.tbi"),
+        genes = os.path.join(GENOME_DIR, "rDNA_and_masked_genome.genes.gtf"),
+        bam = expand(os.path.join(config["output_dir"], "{sample}", "Aligned.sortedByCoord.out.bam"), sample=config["sample"]),
+        bai = expand(os.path.join(config["output_dir"], "{sample}", "Aligned.sortedByCoord.out.bam.bai"), sample=config["sample"])
+    output:
+        session = os.path.join(config["output_dir"], "igv_sessions", "genome_alignments.xml")
+    run:
+        igv.write_session(output.session, input.fasta, input.gtf, list(zip(config["sample"], input.bam)),
+                          locus="{}_rDNA:1-14000".format(SPECIES[0]), genes=input.genes)

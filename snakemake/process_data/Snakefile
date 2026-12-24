@@ -3,9 +3,11 @@ import sys
 configfile: "config.yaml"
 
 sys.path.insert(0, os.path.join(workflow.basedir, "..", "common"))
+sys.dont_write_bytecode = True  # no __pycache__ in the repository
+import igv
 import readmes
 
-localrules: write_readmes, finish
+localrules: write_igv_sessions, write_readmes, finish
 
 SAMPLE_FOLDERS = ["read_length", "p_site_offsets", "counts", "periodicity", "codon_profiles"]
 
@@ -20,7 +22,8 @@ def raw_reads(sample):
 
 rule finish:
     input:
-        readme = os.path.join(config["output_dir"], "README.md")
+        readme = os.path.join(config["output_dir"], "README.md"),
+        igv_sessions = os.path.join(config["output_dir"], "igv_sessions/README.md")
 
 ################################################################################
 ### Write a README.md in every output folder
@@ -37,11 +40,14 @@ rule write_readmes:
         stop_periodicity = expand(os.path.join(config["output_dir"], "{sample}/periodicity/periodicity_stop.pdf"), sample=config["sample"]),
         dict_periodicity = expand(os.path.join(config["output_dir"], "{sample}/periodicity/Periodicity_Analysis_Start_Ribo_Seq.txt"), sample=config["sample"]),
         codon_profiles = expand(os.path.join(config["output_dir"], "{sample}/codon_profiles/site_profiles_codon_utr_cds.tsv"), sample=config["sample"]),
-        other_genes_counts = expand(os.path.join(config["output_dir"], "{sample}/other_genes.counts.tsv"), sample=config["sample"])
+        other_genes_counts = expand(os.path.join(config["output_dir"], "{sample}/other_genes.counts.tsv"), sample=config["sample"]),
+        igv_coverage = os.path.join(config["output_dir"], "igv_sessions/p_site_coverage.xml"),
+        igv_alignments = os.path.join(config["output_dir"], "igv_sessions/alignments.xml")
     output:
         readme = os.path.join(config["output_dir"], "README.md"),
         samples = expand(os.path.join(config["output_dir"], "{sample}/README.md"), sample=config["sample"]),
         folders = expand(os.path.join(config["output_dir"], "{sample}/{folder}/README.md"), sample=config["sample"], folder=SAMPLE_FOLDERS),
+        igv_sessions = os.path.join(config["output_dir"], "igv_sessions/README.md"),
         local_log = os.path.join(config["local_log"], "README.md"),
         cluster_log = os.path.join(config["cluster_log"], "README.md")
     run:
@@ -90,7 +96,10 @@ rule trim_first_bases:
         - | gzip > {output.reads}) &> {log}"
 
 ################################################################################
-### Clipping reads
+### Clipping reads: remove the 3' adapter, then what the kit put between the insert
+### and the adapter: a fixed number of bases (trim_bases_3_prime) and a poly(A) tail,
+### which may contain wrong bases (trim_poly_a). Both are optional and set in the
+### config of the sample. Reads without adapter or shorter than 20 nt are discarded.
 ################################################################################
 
 rule clip_reads:
@@ -99,26 +108,28 @@ rule clip_reads:
     output:
         reads = temp(os.path.join(config["output_dir"], "{sample}", "pro.clipped.fastq.gz"))
     params:
-        v = "-v",
-        n = "-n",
-        l = "20",
-        c = "-c",
         adapter = lambda wildcards: config[wildcards.sample]['adapter'],
-        z = "-z"
+        cut = lambda wildcards: "--cut -{}".format(config[wildcards.sample]['trim_bases_3_prime']) if config[wildcards.sample].get('trim_bases_3_prime') else "",
+        poly_a = lambda wildcards: "--poly-a" if config[wildcards.sample].get('trim_poly_a') else "",
+        minimum_length = "20"
     log:
         os.path.join(config["local_log"], "clip_reads_{sample}.log")
+    threads:    8
     singularity:
-        "docker://zavolab/fastx:0.0.14"
+        "docker://quay.io/biocontainers/cutadapt@sha256:d93aa80a1a9458686b80617f904b6c516cd5cd0c5ea9be69669e68d5ca47e1f2" # cutadapt 5.2
     shell:
-        "(fastx_clipper \
-        {params.v} \
-        {params.n} \
-        -l {params.l} \
-        {params.c} \
-        {params.z} \
-        -a {params.adapter} \
-        -i <(zcat {input.reads}) \
-        -o {output.reads}) &> {log}"
+        "(cutadapt \
+        --cores {threads} \
+        --adapter {params.adapter} \
+        --discard-untrimmed \
+        {input.reads} \
+        | cutadapt \
+        --cores {threads} \
+        {params.cut} \
+        {params.poly_a} \
+        --minimum-length {params.minimum_length} \
+        --output {output.reads} \
+        -) &> {log}"
 
 ################################################################################
 ### Trimming reads
@@ -203,6 +214,8 @@ rule fastq_to_fasta:
 
 ################################################################################
 ### Map reads to other genes (rRNA, tRNA, etc...)
+### --maxinterval: by default, segemehl gives up on sequences with more than 100
+### copies, such as U6 snRNA. Their reads would go on to the transcripts.
 ### segemehl 0.3.4 also writes unmapped reads to its SAM output, tagged NH:i:1 like
 ### uniquely mapped reads. The awk filter removes them (SAM flag 4) here and below.
 ################################################################################
@@ -229,6 +242,7 @@ rule map_to_other_genes:
         -d {input.sequence} \
         -q {input.reads} \
         --accuracy {params.accuracy} \
+        --maxinterval 1000 \
         --threads {threads} \
         -u {output.reads} \
         | awk '/^@/ || int($2 / 4) % 2 == 0' > {output.sam}) 2> {log}"
@@ -253,7 +267,8 @@ rule count_overrepresented_sequences_other:
         --out {output.overrepresented_sequences_counts}) &> {log}"
 
 ################################################################################
-### Count reads per other RNA (first reported hit of each read)
+### Count reads per other RNA (first reported hit of each read): RNA, reads on its
+### strand, reads on the opposite strand (e.g. probes used to remove rRNA)
 ################################################################################
 
 rule count_other_genes:
@@ -264,8 +279,9 @@ rule count_other_genes:
     log:
         os.path.join(config["local_log"], "count_other_genes_{sample}.log")
     shell:
-        "(awk -F '\\t' '!/^@/ && $2 < 256 {{n[$3]++}} END {{for (r in n) print r \"\\t\" n[r]}}' {input.sam} \
-        | sort -k2,2nr > {output.counts}) &> {log}"
+        "(awk -F '\\t' '!/^@/ && $2 < 256 {{seen[$3]; if (int($2 / 16) % 2) anti[$3]++; else sense[$3]++}} \
+        END {{for (r in seen) print r \"\\t\" sense[r] + 0 \"\\t\" anti[r] + 0}}' {input.sam} \
+        | sort -t $'\\t' -k2,2nr -k3,3nr > {output.counts}) &> {log}"
 
 ################################################################################
 ### Map reads to transcripts
@@ -298,7 +314,8 @@ rule map_to_transcripts:
         | awk '/^@/ || int($2 / 4) % 2 == 0' > {output.sam}) 2> {log}"
 
 ################################################################################
-### Remove multimappers
+### Remove multimappers, and reads shorter than minimum_mapped_length (config of the
+### sample, default 20): very short reads of other origin match transcripts by chance
 ################################################################################
 
 rule remove_multimappers:
@@ -306,11 +323,13 @@ rule remove_multimappers:
         sam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.sam")
     output:
         sam = temp(os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.sam"))
+    params:
+        minimum_length = lambda wildcards: config[wildcards.sample].get('minimum_mapped_length', 20)
     log:
         os.path.join(config["local_log"], "remove_multimappers_{sample}.log")
     threads:    1
     shell:
-        "(grep -P \"^@|\tNH:i:1\t\" {input.sam} > {output.sam}) &> {log}"
+        "(awk -F '\\t' '/^@/ || (/\\tNH:i:1\\t/ && length($10) >= {params.minimum_length})' {input.sam} > {output.sam}) &> {log}"
 
 ################################################################################
 ### SAM to BAM sort and index
@@ -501,3 +520,61 @@ rule generate_codon_profiles:
         "--cds_coordinates {input.transcript_id_gene_id_CDS} "
         "--offset_json {input.p_site_offsets} "
         "--outdir {params.outdir} --verbose) &> {log}"
+
+################################################################################
+### P-site coverage of the transcripts, as a bigWig file
+################################################################################
+
+rule count_p_sites:
+    input:
+        bam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.sorted.bam"),
+        bai = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.sorted.bam.bai"),
+        p_site_offsets = os.path.join(config["output_dir"], "{sample}/p_site_offsets/alignment_offset.json"),
+        script = "scripts/p_site_coverage.py"
+    output:
+        bedgraph = temp(os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.p_sites.bedgraph"))
+    log:
+        os.path.join(config["local_log"], "count_p_sites_{sample}.log")
+    threads: 1
+    singularity:
+        "docker://quay.io/biocontainers/pysam@sha256:e12562b292806437eccb5147d68612528e2dcf378ee71445761092b97f941d6e" # pysam 0.24.1
+    shell:
+        "(python {input.script} \
+        --bam {input.bam} \
+        --p_site_offsets {input.p_site_offsets} \
+        --bedgraph {output.bedgraph}) &> {log}"
+
+rule p_sites_to_bigwig:
+    input:
+        bedgraph = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.p_sites.bedgraph"),
+        fai = config["transcripts_sequence"] + ".fai"
+    output:
+        bigwig = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.p_sites.bigwig")
+    log:
+        os.path.join(config["local_log"], "p_sites_to_bigwig_{sample}.log")
+    threads: 1
+    singularity:
+        "docker://quay.io/biocontainers/ucsc-bedgraphtobigwig@sha256:cd636c67e06a0180aa866ca319c668649a44224f04b3ad77face145bfcc11bed" # bedGraphToBigWig 502
+    shell:
+        "(bedGraphToBigWig {input.bedgraph} <(cut -f 1,2 {input.fai}) {output.bigwig}) &> {log}"
+
+################################################################################
+### IGV sessions: P-site coverage and alignments of all samples on the transcripts
+################################################################################
+
+rule write_igv_sessions:
+    input:
+        sequence = config["transcripts_sequence"],
+        fai = config["transcripts_sequence"] + ".fai",
+        gtf = config["transcripts_gtf"],
+        bigwig = expand(os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.p_sites.bigwig"), sample=config["sample"]),
+        bam = expand(os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.sorted.bam"), sample=config["sample"]),
+        bai = expand(os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.sorted.bam.bai"), sample=config["sample"]),
+        counts = expand(os.path.join(config["output_dir"], "{sample}/counts/counts.tsv"), sample=config["sample"])
+    output:
+        coverage = os.path.join(config["output_dir"], "igv_sessions/p_site_coverage.xml"),
+        alignments = os.path.join(config["output_dir"], "igv_sessions/alignments.xml")
+    run:
+        locus = igv.most_covered_transcript(input.counts, input.fai)
+        for session, files in ((output.coverage, input.bigwig), (output.alignments, input.bam)):
+            igv.write_session(session, input.sequence, input.gtf, list(zip(config["sample"], files)), locus)
