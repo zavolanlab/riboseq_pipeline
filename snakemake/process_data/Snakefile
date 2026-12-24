@@ -1,12 +1,32 @@
+import sys
+
 configfile: "config.yaml"
 
-localrules: finish
+sys.path.insert(0, os.path.join(workflow.basedir, "..", "common"))
+import readmes
+
+localrules: write_readmes, finish
+
+SAMPLE_FOLDERS = ["read_length", "p_site_offsets", "counts", "periodicity", "codon_profiles"]
+
+
+def raw_reads(sample):
+    """FASTQ files of a sample: its "reads" list in the config (e.g. one file per lane), or {sample}{pattern} in input_dir."""
+    return config[sample].get("reads") or [os.path.join(config["input_dir"], sample + config["input_reads_pattern"])]
 
 ################################################################################
 ### Finish rule
 ################################################################################
 
 rule finish:
+    input:
+        readme = os.path.join(config["output_dir"], "README.md")
+
+################################################################################
+### Write a README.md in every output folder
+################################################################################
+
+rule write_readmes:
     input:
         oligos_counts = expand(os.path.join(config["output_dir"], "{sample}", "oligos_counts.txt"), sample=config["sample"]),
         pdf = expand(os.path.join(config["output_dir"], "{sample}/read_length/read_length_histogram.pdf"), sample=config["sample"]),
@@ -16,14 +36,23 @@ rule finish:
         start_periodicity = expand(os.path.join(config["output_dir"], "{sample}/periodicity/periodicity_start.pdf"), sample=config["sample"]),
         stop_periodicity = expand(os.path.join(config["output_dir"], "{sample}/periodicity/periodicity_stop.pdf"), sample=config["sample"]),
         dict_periodicity = expand(os.path.join(config["output_dir"], "{sample}/periodicity/Periodicity_Analysis_Start_Ribo_Seq.txt"), sample=config["sample"]),
-        codon_profiles = expand(os.path.join(config["output_dir"], "{sample}/codon_profiles/site_profiles_codon_utr_cds.tsv"), sample=config["sample"])
+        codon_profiles = expand(os.path.join(config["output_dir"], "{sample}/codon_profiles/site_profiles_codon_utr_cds.tsv"), sample=config["sample"]),
+        other_genes_counts = expand(os.path.join(config["output_dir"], "{sample}/other_genes.counts.tsv"), sample=config["sample"])
+    output:
+        readme = os.path.join(config["output_dir"], "README.md"),
+        samples = expand(os.path.join(config["output_dir"], "{sample}/README.md"), sample=config["sample"]),
+        folders = expand(os.path.join(config["output_dir"], "{sample}/{folder}/README.md"), sample=config["sample"], folder=SAMPLE_FOLDERS),
+        local_log = os.path.join(config["local_log"], "README.md"),
+        cluster_log = os.path.join(config["cluster_log"], "README.md")
+    run:
+        readmes.write_process_data(config, workflow.basedir, {sample: raw_reads(sample) for sample in config["sample"]})
 
 ################################################################################
 ### Count oligos
 ################################################################################
 rule count_oligos:
     input:
-        reads = os.path.join(config["input_dir"], "{sample}" + config["input_reads_pattern"]),
+        reads = lambda wildcards: raw_reads(wildcards.sample),
         oligos = config["oligos"],
         script = "scripts/count_oligos.py"
     output:
@@ -44,9 +73,9 @@ rule count_oligos:
 
 rule trim_first_bases:
     input:
-        reads = os.path.join(config["input_dir"], "{sample}" + config["input_reads_pattern"])
+        reads = lambda wildcards: raw_reads(wildcards.sample)
     output:
-        reads = os.path.join(config["output_dir"], "{sample}/trimmed_first_bases.fastq.gz"),
+        reads = temp(os.path.join(config["output_dir"], "{sample}/trimmed_first_bases.fastq.gz")),
     params:
         cut = lambda wildcards: config[wildcards.sample]['trim_bases_5_prime'],
         minimum_length = "20"
@@ -55,10 +84,10 @@ rule trim_first_bases:
     singularity:
         "docker://zavolab/cutadapt:1.16"
     shell:
-        "(cutadapt \
+        "(zcat {input.reads} | cutadapt \
         --cut {params.cut} \
         --minimum-length {params.minimum_length} \
-        {input.reads} | gzip > {output.reads}) &> {log}"
+        - | gzip > {output.reads}) &> {log}"
 
 ################################################################################
 ### Clipping reads
@@ -68,7 +97,7 @@ rule clip_reads:
     input:
         reads = os.path.join(config["output_dir"], "{sample}/trimmed_first_bases.fastq.gz"),
     output:
-        reads = os.path.join(config["output_dir"], "{sample}", "pro.clipped.fastq.gz")
+        reads = temp(os.path.join(config["output_dir"], "{sample}", "pro.clipped.fastq.gz"))
     params:
         v = "-v",
         n = "-n",
@@ -99,7 +128,7 @@ rule trim_reads:
     input:
         reads = os.path.join(config["output_dir"], "{sample}/pro.clipped.fastq.gz")
     output:
-        reads = os.path.join(config["output_dir"], "{sample}/pro.trimmed.fastq.gz"),
+        reads = temp(os.path.join(config["output_dir"], "{sample}/pro.trimmed.fastq.gz")),
     params:
         v = "-v",
         l = "20",
@@ -128,7 +157,7 @@ rule filter_reads:
     input:
         reads = os.path.join(config["output_dir"], "{sample}/pro.trimmed.fastq.gz"),
     output:
-        reads = os.path.join(config["output_dir"], "{sample}/pro.filtered.fastq.gz"),
+        reads = temp(os.path.join(config["output_dir"], "{sample}/pro.filtered.fastq.gz")),
     params:
         v = "-v",
         q = lambda wildcards: config[wildcards.sample]['minimum_quality'],
@@ -157,11 +186,10 @@ rule fastq_to_fasta:
     input:
         reads = os.path.join(config["output_dir"], "{sample}/pro.filtered.fastq.gz"),
     output:
-        reads = os.path.join(config["output_dir"], "{sample}/pro.filtered.fasta"),
+        reads = temp(os.path.join(config["output_dir"], "{sample}/pro.filtered.fasta")),
     params:
         v = "-v",
-        n = "-n",
-        r = "-r"
+        n = "-n"
     log:
         os.path.join(config["local_log"], "fastq_to_fasta_{sample}.log")
     singularity:
@@ -170,12 +198,13 @@ rule fastq_to_fasta:
         "(fastq_to_fasta \
         {params.v} \
         {params.n} \
-        {params.r} \
         -i <(zcat {input.reads}) \
         -o {output.reads}) &> {log}"
 
 ################################################################################
 ### Map reads to other genes (rRNA, tRNA, etc...)
+### segemehl 0.3.4 also writes unmapped reads to its SAM output, tagged NH:i:1 like
+### uniquely mapped reads. The awk filter removes them (SAM flag 4) here and below.
 ################################################################################
 
 rule map_to_other_genes:
@@ -184,26 +213,25 @@ rule map_to_other_genes:
         index = config["other_RNAs_index"],
         sequence = config["other_RNAs_sequence"]
     output:
-        sam = os.path.join(config["output_dir"], "{sample}/other_genes.mapped.sam"),
-        reads = os.path.join(config["output_dir"], "{sample}/other_genes.unmapped.fasta")
+        sam = temp(os.path.join(config["output_dir"], "{sample}/other_genes.mapped.sam")),
+        reads = temp(os.path.join(config["output_dir"], "{sample}/other_genes.unmapped.fasta"))
     params:
-        silent = "--silent",
         accuracy = "90"
     log:
         os.path.join(config["local_log"], "map_to_other_genes_{sample}.log")
     threads:    8
     singularity:
-        "docker://zavolab/segemehl:0.2.0"
+        "docker://quay.io/biocontainers/segemehl@sha256:a83ccc27fdda0d05d728a74664aff7580ff8bb34d4d1318a3b43ebf6dbac30fe" # segemehl 0.3.4
     shell:
         "(segemehl.x \
-        {params.silent} \
+        --briefcigar \
         -i {input.index} \
         -d {input.sequence} \
         -q {input.reads} \
         --accuracy {params.accuracy} \
         --threads {threads} \
-        -o {output.sam} \
-        -u {output.reads} ) &> {log}"
+        -u {output.reads} \
+        | awk '/^@/ || int($2 / 4) % 2 == 0' > {output.sam}) 2> {log}"
 
 ################################################################################
 ### Count overrepresented sequences from other rRNAs (e.g. rRNA)
@@ -225,7 +253,22 @@ rule count_overrepresented_sequences_other:
         --out {output.overrepresented_sequences_counts}) &> {log}"
 
 ################################################################################
-### Map reads to other genes (rRNA, tRNA, etc...)
+### Count reads per other RNA (first reported hit of each read)
+################################################################################
+
+rule count_other_genes:
+    input:
+        sam = os.path.join(config["output_dir"], "{sample}/other_genes.mapped.sam")
+    output:
+        counts = os.path.join(config["output_dir"], "{sample}/other_genes.counts.tsv")
+    log:
+        os.path.join(config["local_log"], "count_other_genes_{sample}.log")
+    shell:
+        "(awk -F '\\t' '!/^@/ && $2 < 256 {{n[$3]++}} END {{for (r in n) print r \"\\t\" n[r]}}' {input.sam} \
+        | sort -k2,2nr > {output.counts}) &> {log}"
+
+################################################################################
+### Map reads to transcripts
 ################################################################################
 
 rule map_to_transcripts:
@@ -234,26 +277,25 @@ rule map_to_transcripts:
         index = config["transcripts_index"],
         sequence = config["transcripts_sequence"]
     output:
-        sam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.sam"),
-        reads = os.path.join(config["output_dir"], "{sample}/transcripts.unmapped.fasta")
+        sam = temp(os.path.join(config["output_dir"], "{sample}/transcripts.mapped.sam")),
+        reads = temp(os.path.join(config["output_dir"], "{sample}/transcripts.unmapped.fasta"))
     params:
-        silent = "--silent",
         accuracy = "90"
     log:
         os.path.join(config["local_log"], "map_to_transcripts_{sample}.log")
     threads:    8
     singularity:
-        "docker://zavolab/segemehl:0.2.0"
+        "docker://quay.io/biocontainers/segemehl@sha256:a83ccc27fdda0d05d728a74664aff7580ff8bb34d4d1318a3b43ebf6dbac30fe" # segemehl 0.3.4
     shell:
         "(segemehl.x \
-        {params.silent} \
+        --briefcigar \
         -i {input.index} \
         -d {input.sequence} \
         -q {input.reads} \
         --accuracy {params.accuracy} \
         --threads {threads} \
-        -o {output.sam} \
-        -u {output.reads} ) &> {log}"
+        -u {output.reads} \
+        | awk '/^@/ || int($2 / 4) % 2 == 0' > {output.sam}) 2> {log}"
 
 ################################################################################
 ### Remove multimappers
@@ -263,7 +305,7 @@ rule remove_multimappers:
     input:
         sam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.sam")
     output:
-        sam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.sam")
+        sam = temp(os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.sam"))
     log:
         os.path.join(config["local_log"], "remove_multimappers_{sample}.log")
     threads:    1
@@ -323,8 +365,7 @@ rule determine_p_site_offset:
         bam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.sorted.bam"),
         transcript_id_gene_id_CDS = config["transcript_id_gene_id_CDS"]
     output:
-        p_site_offsets = os.path.join(config["output_dir"], "{sample}/p_site_offsets/alignment_offset.json"),
-        p_site_offset_dir = directory(os.path.join(config["output_dir"], "{sample}/p_site_offsets"))
+        p_site_offsets = os.path.join(config["output_dir"], "{sample}/p_site_offsets/alignment_offset.json")
     params:
         outdir = os.path.join(config["output_dir"], "{sample}/p_site_offsets")
     log:
@@ -349,8 +390,7 @@ rule count_reads:
         transcript_id_gene_id_CDS = config["transcript_id_gene_id_CDS"],
         p_site_offsets = os.path.join(config["output_dir"], "{sample}/p_site_offsets/alignment_offset.json")
     output:
-        _counts = os.path.join(config["output_dir"], "{sample}/counts/counts.tsv"),
-        _count_dir = directory(os.path.join(config["output_dir"], "{sample}/counts"))
+        _counts = os.path.join(config["output_dir"], "{sample}/counts/counts.tsv")
     params:
         outdir = os.path.join(config["output_dir"], "{sample}/counts")
     log:
@@ -405,7 +445,7 @@ rule filter_reads_based_on_read_lengths_and_offsets:
         bam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.sorted.bam"),
         p_site_offsets = os.path.join(config["output_dir"], "{sample}/p_site_offsets/alignment_offset.json")
     output:
-        bam = os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.a_site_profile.bam"),
+        bam = temp(os.path.join(config["output_dir"], "{sample}/transcripts.mapped.unique.a_site_profile.bam")),
     log:
         os.path.join(config["local_log"], "filter_reads_based_on_read_lengths_and_offsets_{sample}.log")
     threads:    1

@@ -99,7 +99,7 @@ def main():
         for line in cds_coordinates:
             sp_line = line.strip().split("\t")
             transcript_id = sp_line[0]
-            cds_start_ind[transcript_id] = int(sp_line[2])
+            cds_start_ind[transcript_id] = int(sp_line[2]) - 1  # 0-based, like the read positions
             cds_end_ind[transcript_id] = int(sp_line[3])
 
     count_discarded = 0
@@ -118,7 +118,7 @@ def main():
         if str(read_length) in offset_obj:
             read_start = read.reference_start
             psite_pos = (read_start + offset_obj[str(read_length)])
-            if psite_pos >= cds_start_ind[transcript] and psite_pos <= cds_end_ind[transcript]:
+            if psite_pos >= cds_start_ind[transcript] and psite_pos < cds_end_ind[transcript]:
                 all_transcripts[transcript][1] = all_transcripts[transcript][1] + 1
             elif psite_pos < cds_start_ind[transcript]:
                 all_transcripts[transcript][0] = all_transcripts[transcript][0] + 1
@@ -130,7 +130,7 @@ def main():
     w = open(os.path.join(options.outdir, "counts.tsv"), 'w')
     w.write("Transcript" + "\t" + "5' UTR" + "\t" + "CDS" + "\t" + "3' UTR" + "\t" + "CDS length" + "\n")
     for trcpt_key in all_transcripts:
-        gene_length = cds_end_ind[trcpt_key]-cds_start_ind[trcpt_key]+1
+        gene_length = cds_end_ind[trcpt_key]-cds_start_ind[trcpt_key]
         w.write(trcpt_key + "\t" + str(all_transcripts[trcpt_key][0]) + "\t" + str(all_transcripts[trcpt_key][1]) + "\t" + str(all_transcripts[trcpt_key][2]) + "\t" + str(gene_length) + "\n")	
     bam.close()
     w.close() 

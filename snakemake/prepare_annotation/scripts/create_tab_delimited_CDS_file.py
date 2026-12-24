@@ -111,6 +111,8 @@ def main():
 
     # dictionary of keys: transcript_id values: gene_id
     transcripts = {}
+    # dictionary of keys: transcript_id values: CDS length
+    CDS_lengths = {}
 
     # parse gtf file
     gtf_file = HTSeq.GFF_Reader(options.gtf)
@@ -124,11 +126,19 @@ def main():
             if transcript_id not in transcripts.keys():
                 transcripts[transcript_id] = gene_id
 
+        elif gtf_line.type == 'CDS':
+            transcript_id = gtf_line.attr['transcript_id']
+            CDS_lengths[transcript_id] = \
+                CDS_lengths.get(transcript_id, 0) + gtf_line.iv.length
+
     # parse fasta file
     w = open(options.out, 'w')
     for entry in SeqIO.parse(options.fasta, 'fasta'):
         transcript_id, CDS_start, CDS_stop = split_gff_fasta_header(entry.description)
         if transcript_id in transcripts.keys():
+            # gffread of Cufflinks 2.2.1 reports the CDS end 1 nt too far for
+            # transcripts on the + strand, so take the length from the gtf file
+            CDS_stop = str(int(CDS_start) + CDS_lengths[transcript_id] - 1)
             w.write("\t".join([transcript_id,
                                transcripts[transcript_id],
                                CDS_start,

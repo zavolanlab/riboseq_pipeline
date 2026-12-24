@@ -23,6 +23,13 @@ offsets it writes:
 * `codon_profiles/site_profiles_codon_utr_cds.tsv`: A-site and P-site reads per codon along the whole transcript
   (columns transcript_id, codon_position, a_site_count, p_site_count; codon 0 is the start codon, 5'UTR codons are negative)
 * `transcripts.mapped.unique.a_site_profile.sorted.bam`: the reads moved to their A site
+* `other_genes.counts.tsv`: reads per other RNA (rRNA, tRNA, ...)
+
+Both workflows write a `README.md` in every folder they create. It says what the folder and its files contain, and which
+input and settings were used.
+
+Large intermediate files (cleaned reads, SAM files) are deleted once they are no longer needed. To keep them, add
+`--notemp` to the snakemake command.
 
 Read lengths without an offset are not counted. Reads on transcripts that are not in the CDS table (e.g. non-coding
 transcripts) are kept in the BAM files but not counted.
@@ -128,6 +135,12 @@ nohup bash run_snakefile.sh &
 
 Once the prepare_annotation pipeline is complete you can move to the 'snakemake/process_data' directory. Copy or create a hard link of the Ribo-Seq samples you want to process in the 'samples' directory. Fill in the config.yaml file. 
 
+If a sample has several FASTQ files (e.g. one per lane) or its files are elsewhere, list them in the entry of the sample.
+They are read one after the other and don't need to be copied or merged:
+```
+  my_sample: {adapter: "GATCGGAAGAGCACA", minimum_quality: 20, quality_type: 33, trim_bases_5_prime: 5, reads: ["/path/L001.fastq.gz", "/path/L002.fastq.gz"]}
+```
+
 Create the dag
 ```
 bash create_snakemake_flowchart.sh
@@ -137,6 +150,15 @@ And finally run the pipeline. This script is configured for the Slurm Workload M
 ```
 nohup bash run_snakefile.sh &
 ```
+
+## Read mapping
+
+Reads are mapped with segemehl 0.3.4 (GPL-3.0-or-later). Earlier versions of this pipeline used segemehl 0.2.0, which is
+free for non-commercial use only. Differences that matter here:
+* Build the indexes again with the new version: run prepare_annotation before process_data.
+* 0.3.4 also writes unmapped reads to its SAM output, tagged `NH:i:1` like uniquely mapped reads. The pipeline removes them
+  right after mapping.
+* `--briefcigar` keeps the CIGAR strings in the earlier format (M instead of = and X).
 
 ## Contributors
 

@@ -1,6 +1,11 @@
+import sys
+
 configfile: "config.yaml"
 
-localrules: create_tab_delimited_CDS_file, create_bed_CDS_file, finish
+sys.path.insert(0, os.path.join(workflow.basedir, "..", "common"))
+import readmes
+
+localrules: create_tab_delimited_CDS_file, create_bed_CDS_file, write_readmes, finish
 
 #################################################################################
 ### Finish rule
@@ -10,7 +15,24 @@ rule finish:
 	input:
 		idx_other = os.path.join(config["output_dir"], "other_RNAs_sequence.idx"),
 		idx_transcripts = os.path.join(config["output_dir"], "longest_pc_transcript_per_gene.idx"),
+		bed = os.path.join(config["output_dir"], "transcript_id_gene_id_CDS.bed"),
+		readme = os.path.join(config["output_dir"], "README.md")
+
+#################################################################################
+### Write a README.md in every output folder
+#################################################################################
+
+rule write_readmes:
+	input:
+		idx_other = os.path.join(config["output_dir"], "other_RNAs_sequence.idx"),
+		idx_transcripts = os.path.join(config["output_dir"], "longest_pc_transcript_per_gene.idx"),
 		bed = os.path.join(config["output_dir"], "transcript_id_gene_id_CDS.bed")
+	output:
+		readme = os.path.join(config["output_dir"], "README.md"),
+		local_log = os.path.join(config["local_log"], "README.md"),
+		cluster_log = os.path.join(config["cluster_log"], "README.md")
+	run:
+		readmes.write_prepare_annotation(config, workflow.basedir)
 
 #################################################################################
 ### Select longest protein coding transcripts
@@ -44,7 +66,7 @@ rule generate_segemehl_index_other_RNAs:
 	log:
 		os.path.join(config["local_log"], "generate_segemehl_index_other_RNAs.log")
 	singularity:
-		"docker://zavolab/segemehl:0.2.0"
+		"docker://quay.io/biocontainers/segemehl@sha256:a83ccc27fdda0d05d728a74664aff7580ff8bb34d4d1318a3b43ebf6dbac30fe" # segemehl 0.3.4
 	shell:
 		"(segemehl.x -x {output.idx} -d {input.sequence}) &> {log}"
 
@@ -116,6 +138,6 @@ rule generate_segemehl_index_transcripts:
 	log:
 		os.path.join(config["local_log"], "generate_segemehl_index_transcripts.log")
 	singularity:
-		"docker://zavolab/segemehl:0.2.0"
+		"docker://quay.io/biocontainers/segemehl@sha256:a83ccc27fdda0d05d728a74664aff7580ff8bb34d4d1318a3b43ebf6dbac30fe" # segemehl 0.3.4
 	shell:
 		"(segemehl.x -x {output.idx} -d {input.sequence}) &> {log}"
